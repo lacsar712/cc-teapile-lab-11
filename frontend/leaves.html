@@ -20,6 +20,11 @@
       <div id="data-table"></div>
     </section>
     <section class="card">
+      <div class="card-head"><h2>验收凭证对账（验收灯）</h2><button type="button" id="btn-accept-refresh" class="secondary">刷新灯</button></div>
+      <p class="muted">鲜叶入仓详情对验收态：仅「已验收」进入温湿开巡可开集合；「待验收」亮红，温湿页对其开巡将被闸口拒回且不改验收态。</p>
+      <div id="accept-lamp-box" class="lamp-grid"><p class="muted">验收灯加载中…</p></div>
+    </section>
+    <section class="card">
       <h2>本工序写入</h2>
       <form id="action-form" class="grid-form" data-write-only>
         <label>入仓号<input name="intake_no" type="text" required /></label>

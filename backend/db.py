@@ -59,6 +59,17 @@ CREATE TABLE IF NOT EXISTS audit_log(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   table_name TEXT, row_id INTEGER, action TEXT, detail TEXT, actor TEXT, created_at TEXT
 );
+-- teapile-11 温湿开巡同锁：同一入仓号/同批只许一条开巡占用（pile_gate 占用口）。
+CREATE TABLE IF NOT EXISTS patrol_occupancy(
+  target_key TEXT PRIMARY KEY,
+  intake_no TEXT,
+  pile_no TEXT,
+  patrol_no TEXT NOT NULL,
+  actor TEXT,
+  status TEXT NOT NULL DEFAULT '占用',
+  note TEXT,
+  created_at TEXT
+);
 """
 
 

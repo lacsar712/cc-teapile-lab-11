@@ -11,13 +11,19 @@
   <main class="tea-main">
     <header class="tea-head">
       <h1>温湿巡检</h1>
-      <p class="muted">温湿度巡检；未巡不得抽水分</p>
+      <p class="muted">温湿度巡检；未巡不得抽水分；待验收鲜叶禁止开温湿巡检</p>
       <p id="session-banner" class="muted">加载会话…</p>
     </header>
     <div id="flash-bar" class="flash hidden"></div>
     <section class="card">
       <div class="card-head"><h2>在仓数据</h2><button type="button" id="btn-refresh">刷新</button></div>
       <div id="data-table"></div>
+    </section>
+    <section class="card" id="gate-card">
+      <div class="card-head"><h2>开巡闸 · 鲜叶验收灯（巡检对账）</h2><button type="button" id="btn-lamps-refresh" class="secondary">刷新灯</button></div>
+      <p class="muted">开巡只认鲜叶入仓「已验收」凭证：待验收亮红并拒回刷，拒因亮在下方温湿详情；同一入仓号/同批开巡只许一条。</p>
+      <div id="lamp-box" class="lamp-grid"><p class="muted">验收灯加载中…</p></div>
+      <div id="gate-reason" class="gate-reason hidden" role="alert" aria-live="polite"></div>
     </section>
     <section class="card">
       <h2>本工序写入</h2>

@@ -75,6 +75,13 @@ def create_app() -> Bottle:
         from services import leaf_svc as svc
         return svc.summarize()
 
+    @app.get("/api/leaves/acceptance")
+    def api_leaf_acceptance():
+        # teapile-11 巡检对账验收灯：温湿巡检页改读已验收集合，待验收在外（仍亮红示因）。
+        require_login()
+        from services import leaf_svc as svc
+        return svc.acceptance_lamps()
+
     @app.post("/api/leaves")
     def api_create_leaves():
         u = require_write()
@@ -190,6 +197,14 @@ def create_app() -> Bottle:
         body = request.json or {}
         try:
             item = svc.create_item(body, u["username"])
+        except pile_gate.PatrolOccupied as e:
+            # 同入仓号/同批并发或重复开巡：占用锁落败
+            response.status = 409
+            return {"error": str(e), "code": "patrol_occupied"}
+        except pile_gate.PatrolAcceptanceRejected as e:
+            # 待验收鲜叶偷开巡：验收凭证闸口拒回刷，拒因亮在温湿详情
+            response.status = 403
+            return {"error": str(e), "code": "leaf_not_accepted"}
         except ValueError as e:
             response.status = 400
             return {"error": str(e)}

@@ -1,13 +1,210 @@
 # -*- coding: utf-8 -*-
-"""渥堆联读闸：跨表只读拼装，不替代各工序写口。"""
+"""渥堆联读闸：跨表只读拼装 + teapile-11 温湿开巡占用闸。
+
+teapile-11 拍板工程形态（甲轨）：
+  已验收凭证捺进茶仓物化包（leaf_svc.acceptance_certificate 为唯一准轨），
+  待验收鲜叶的开巡写口一律拒回刷；同入仓号/同批开巡由 patrol_occupancy
+  占用表 + 进程同锁串行，保证「同批开巡只许一条」，两路并发不会叠双份已巡。
+本闸不做影子账册/双轨改写；温湿读引用只挂已验收凭证这一条轨。
+"""
 from __future__ import annotations
+
+import sqlite3
+import threading
 from typing import Any
-from db import connect
+
+from db import connect, now_iso
+from services import leaf_svc
 from services.ferment_rules import readiness_from_snapshot
+
+# 温湿开巡占用的进程内同锁：与 patrol_occupancy 主键共同构成双保险
+# （同进程多巡检员线程串行；跨进程由表主键 IntegrityError 兜底）。
+_PATROL_LOCK = threading.RLock()
+
+
+class PatrolGateError(ValueError):
+    """温湿开巡闸口拒绝基类（是 ValueError，路由按 400/403/409 回刷）。"""
+
+
+class PatrolAcceptanceRejected(PatrolGateError):
+    """鲜叶验收凭证不成立：待验收（或凭证缺失）禁止开温湿巡检。"""
+
+
+class PatrolOccupied(PatrolGateError):
+    """同一入仓号/同批已有开巡占用：同批开巡只许一条。"""
 
 
 def _row(conn, sql: str, args: tuple = ()) -> Any:
     return conn.execute(sql, args).fetchone()
+
+
+def _occupancy_target_key(intake_no: str) -> str:
+    return f"intake:{str(intake_no or '').strip()}"
+
+
+def _insert_occupancy(
+    conn: sqlite3.Connection,
+    *,
+    target_key: str,
+    intake_no: str,
+    pile_no: str,
+    patrol_no: str,
+    actor: str,
+    note: str,
+    created_at: str,
+) -> None:
+    """在调用方事务内登记占用；重复占用抛 PatrolOccupied。"""
+    existing = conn.execute(
+        "SELECT patrol_no, actor, created_at FROM patrol_occupancy WHERE target_key=?",
+        (target_key,),
+    ).fetchone()
+    if existing is not None:
+        raise PatrolOccupied(
+            f"同批开巡只许一条：入仓号 {intake_no} 已被巡检号 {existing['patrol_no']} "
+            f"占用（{existing['actor']}，{existing['created_at']}），请勿重复开巡"
+        )
+    try:
+        conn.execute(
+            "INSERT INTO patrol_occupancy(target_key, intake_no, pile_no, patrol_no, "
+            "actor, status, note, created_at) VALUES (?,?,?,?,?,'占用',?,?)",
+            (target_key, intake_no, pile_no, patrol_no, actor, note, created_at),
+        )
+    except sqlite3.IntegrityError as exc:  # 跨进程并发时主键兜底
+        raise PatrolOccupied(
+            f"同批开巡只许一条：入仓号 {intake_no} 的开巡占用已被另一会话抢得"
+        ) from exc
+
+
+def acquire_patrol_occupancy(
+    target_key: str,
+    *,
+    intake_no: str = "",
+    pile_no: str = "",
+    patrol_no: str,
+    actor: str = "system",
+    note: str = "",
+) -> dict[str, Any]:
+    """pile_gate 占用口（显式打开）：对同一 target_key 抢一条开巡占用。
+
+    成功返回占用字典；重复占用抛 PatrolOccupied。供并发争用测试与外部编排使用；
+    温湿开巡主路径走 create_climate_patrol（占用与巡检写入同一事务）。
+    """
+    ts = now_iso()
+    with _PATROL_LOCK:
+        with connect() as conn:
+            _insert_occupancy(
+                conn,
+                target_key=target_key,
+                intake_no=intake_no or target_key,
+                pile_no=pile_no,
+                patrol_no=patrol_no,
+                actor=actor or "system",
+                note=note,
+                created_at=ts,
+            )
+            conn.commit()
+    return {
+        "target_key": target_key,
+        "intake_no": intake_no,
+        "pile_no": pile_no,
+        "patrol_no": patrol_no,
+        "actor": actor,
+        "status": "占用",
+        "created_at": ts,
+    }
+
+
+def create_climate_patrol(data: dict[str, Any], actor: str) -> dict[str, Any]:
+    """温湿开巡唯一闸口写入：验收凭证联检 → 同锁占用 → 写 climate_patrol。
+
+    由 climate_svc.create_item（开巡写口）在字段校验/数值化之后委托调用；
+    任一闸口不通过都抛 PatrolGateError 子类，且不留下巡检行与占用行。
+    """
+    patrol_no = str(data.get("patrol_no") or "").strip()
+    pile_no = str(data.get("pile_no") or "").strip()
+    intake_no = str(data.get("intake_no") or "").strip()
+    if not patrol_no:
+        raise PatrolGateError("patrol_no不能为空")
+    if not pile_no and not intake_no:
+        raise PatrolGateError("开巡须指定 pile_no 或 intake_no 以定位鲜叶入仓")
+
+    actor_name = actor or str(data.get("actor") or "system")
+    note = str(data.get("note") or "")
+    status = str(data.get("status") or "未巡")
+    ts = now_iso()
+
+    with _PATROL_LOCK:
+        with connect() as conn:
+            pile = None
+            if pile_no:
+                pile = conn.execute(
+                    "SELECT * FROM pile_batch WHERE pile_no=? ORDER BY id DESC LIMIT 1",
+                    (pile_no,),
+                ).fetchone()
+
+            if not intake_no and pile is not None:
+                intake_no = str(pile["intake_no"])
+
+            intake_row = None
+            if intake_no:
+                intake_row = conn.execute(
+                    "SELECT * FROM leaf_intake WHERE intake_no=? ORDER BY id DESC LIMIT 1",
+                    (intake_no,),
+                ).fetchone()
+
+            # 批号与入仓号必须指向同一批鲜叶，防跨表错挂
+            if pile is not None and intake_row is not None and pile["intake_no"] != intake_row["intake_no"]:
+                raise PatrolGateError(
+                    f"渥堆批号 {pile_no} 关联入仓号 {pile['intake_no']} 与开巡入仓号 "
+                    f"{intake_no} 不一致，拒回刷"
+                )
+            if intake_row is None:
+                raise PatrolAcceptanceRejected(
+                    f"无法核对鲜叶验收凭证：开巡目标 pile_no={pile_no or '（空）'} / "
+                    f"intake_no={intake_no or '（空）'} 未关联到鲜叶入仓记录，禁止开温湿巡检"
+                )
+
+            intake_no = str(intake_row["intake_no"])
+            # 被选轨：验收凭证只认 leaf_svc 的已验收状态
+            cert = leaf_svc.acceptance_certificate(intake_no)
+            if not cert.get("accepted"):
+                raise PatrolAcceptanceRejected(str(cert.get("reason") or "鲜叶未验收，禁止开温湿巡检"))
+
+            target_key = _occupancy_target_key(intake_no)
+            resolved_pile_no = str(pile["pile_no"]) if pile is not None else pile_no
+            _insert_occupancy(
+                conn,
+                target_key=target_key,
+                intake_no=intake_no,
+                pile_no=resolved_pile_no,
+                patrol_no=patrol_no,
+                actor=actor_name,
+                note=note,
+                created_at=ts,
+            )
+
+            cur = conn.execute(
+                "INSERT INTO climate_patrol("
+                "patrol_no, pile_no, temp_c, rh_pct, status, note, actor, created_at, updated_at"
+                ") VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    patrol_no,
+                    resolved_pile_no,
+                    float(data["temp_c"]),
+                    float(data["rh_pct"]),
+                    status,
+                    note,
+                    actor_name,
+                    ts,
+                    ts,
+                ),
+            )
+            conn.commit()
+            item_id = int(cur.lastrowid)
+            row = conn.execute(
+                "SELECT * FROM climate_patrol WHERE id=?", (item_id,)
+            ).fetchone()
+    return dict(row) if row else {"id": item_id, "patrol_no": patrol_no}
 
 
 def snapshot(pile_no: str) -> dict[str, Any]:

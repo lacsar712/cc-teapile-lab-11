@@ -6,6 +6,10 @@ from typing import Any
 
 from db import audit, connect, now_iso
 
+# teapile-11 开巡闸口择定甲轨：鲜叶验收凭证（leaf_intake.status）是温湿开巡唯一准轨。
+LEAF_STATUS_PENDING = "待验收"
+LEAF_STATUS_ACCEPTED = "已验收"
+
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
@@ -91,6 +95,112 @@ def summarize() -> dict[str, Any]:
         st = str(r.get("status") or "未知")
         by[st] = by.get(st, 0) + 1
     return {"title": "鲜叶入仓", "total": len(rows), "by_status": by}
+
+
+def acceptance_certificate(intake_no: str) -> dict[str, Any]:
+    """捺入茶仓物化包的鲜叶验收凭证：按入仓号取最新一条验收态。
+
+    温湿开巡写口只挂这一轨；凭证不存在或非「已验收」都判不可开巡。
+    """
+    no = str(intake_no or "").strip()
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM leaf_intake WHERE intake_no=? ORDER BY id DESC LIMIT 1",
+            (no,),
+        ).fetchone()
+    if not row:
+        return {
+            "intake_no": no,
+            "status": None,
+            "accepted": False,
+            "reason": f"入仓号 {no or '（空）'} 无鲜叶入仓验收凭证，禁止开温湿巡检",
+        }
+    item = dict(row)
+    status = str(item.get("status") or "")
+    accepted = status == LEAF_STATUS_ACCEPTED
+    if accepted:
+        reason = f"入仓号 {no} 鲜叶已验收，凭证齐备，可开温湿巡检"
+    else:
+        reason = (
+            f"入仓号 {no} 鲜叶仍为「{status or LEAF_STATUS_PENDING}」，"
+            "未捺已验收凭证，禁止开温湿巡检；请先在鲜叶入仓完成验收"
+        )
+    return {"intake_no": no, "status": status, "accepted": accepted, "reason": reason}
+
+
+def acceptance_lamps(limit: int = 500) -> dict[str, Any]:
+    """巡检对账 · 鲜叶验收灯（温湿巡检页改读的已验收集合来源）。
+
+    以 leaf_intake 验收凭证为准轨，跨表联出最新渥堆批与温湿巡检态做联剔：
+      - 已验收 → lamp=green / openable=True，进入 openable_intake_nos；
+      - 待验收（或其他非验收态）→ lamp=red / openable=False，拒因亮明。
+    待验收一律不进可开巡集合；本函数只读，不替代任何写口。
+    """
+    sql = """
+        SELECT l.id AS leaf_id, l.intake_no AS intake_no, l.garden AS garden,
+               l.wet_kg AS wet_kg, l.status AS status, l.note AS note,
+               l.updated_at AS leaf_updated_at,
+               p.pile_no AS pile_no, p.status AS pile_status,
+               p.target_moisture AS target_moisture,
+               c.id AS climate_id, c.patrol_no AS patrol_no,
+               c.status AS climate_status, c.temp_c AS temp_c, c.rh_pct AS rh_pct,
+               (SELECT COUNT(*)
+                  FROM climate_patrol k
+                  JOIN pile_batch kp ON kp.pile_no = k.pile_no
+                 WHERE kp.intake_no = l.intake_no) AS climate_count
+          FROM leaf_intake l
+          LEFT JOIN pile_batch p ON p.id = (
+                SELECT p2.id FROM pile_batch p2
+                 WHERE p2.intake_no = l.intake_no
+                 ORDER BY p2.id DESC LIMIT 1)
+          LEFT JOIN climate_patrol c ON c.id = (
+                SELECT c2.id FROM climate_patrol c2
+                 WHERE c2.pile_no = p.pile_no
+                 ORDER BY c2.id DESC LIMIT 1)
+         ORDER BY l.id DESC
+         LIMIT ?
+    """
+    with connect() as conn:
+        rows = conn.execute(sql, (limit,)).fetchall()
+
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        status = str(d.get("status") or "")
+        accepted = status == LEAF_STATUS_ACCEPTED
+        if accepted:
+            lamp = "green"
+            openable = True
+            if d.get("climate_id") is not None:
+                reason = (
+                    f"已验收凭证在库；{d.get('intake_no')} 关联批 {d.get('pile_no')} "
+                    f"已有温湿巡检 {d.get('patrol_no')}（{d.get('climate_status') or '状态未知'}）"
+                )
+            else:
+                reason = f"入仓号 {d.get('intake_no')} 鲜叶已验收，可开温湿巡检"
+        else:
+            lamp = "red"
+            openable = False
+            reason = (
+                f"入仓号 {d.get('intake_no')} 鲜叶仍为「{status or LEAF_STATUS_PENDING}」，"
+                "未捺已验收凭证，禁止开温湿巡检；请先在鲜叶入仓完成验收"
+            )
+        d["accepted"] = accepted
+        d["lamp"] = lamp
+        d["openable"] = openable
+        d["block_reason"] = reason
+        items.append(d)
+
+    return {
+        "service": "leaf_svc.py",
+        "track": "leaf_acceptance_credential",
+        "title": "鲜叶验收灯 · 巡检对账",
+        "items": items,
+        "accepted_intake_nos": [i["intake_no"] for i in items if i["accepted"]],
+        "openable_intake_nos": [i["intake_no"] for i in items if i["openable"]],
+        "blocked_intake_nos": [i["intake_no"] for i in items if not i["openable"]],
+        "note": "温湿开巡只挂已验收凭证轨；待验收外，同批开巡一条由 pile_gate 占用锁保证。",
+    }
 
 
 def page_bundle() -> dict[str, Any]:

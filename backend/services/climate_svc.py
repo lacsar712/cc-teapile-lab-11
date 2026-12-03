@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from db import audit, connect, now_iso
+from services import pile_gate
 
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
@@ -26,8 +27,8 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     data.setdefault("actor", 'system')
     if data.get("patrol_no") in (None, ""):
         raise ValueError("patrol_no不能为空")
-    if data.get("pile_no") in (None, ""):
-        raise ValueError("pile_no不能为空")
+    if data.get("pile_no") in (None, "") and data.get("intake_no") in (None, ""):
+        raise ValueError("pile_no或intake_no至少提供一个（开巡须定位鲜叶入仓）")
     if data.get("temp_c") in (None, ""):
         raise ValueError("temp_c不能为空")
     if data.get("rh_pct") in (None, ""):
@@ -39,22 +40,13 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
 
     data["created_at"] = now_iso()
     data["updated_at"] = now_iso()
-    if 'actor' in ['patrol_no', 'pile_no', 'temp_c', 'rh_pct', 'status', 'note', 'actor', 'created_at', 'updated_at']:
-        data["actor"] = actor or data.get("actor") or "system"
-    cols = ['patrol_no', 'pile_no', 'temp_c', 'rh_pct', 'status', 'note', 'actor', 'created_at', 'updated_at']
-    values = [data.get(c) for c in cols]
-    ph = ", ".join("?" for _ in cols)
-    with connect() as conn:
-        cur = conn.execute(
-            "INSERT INTO climate_patrol (" + ", ".join(cols) + ") VALUES (" + ph + ")",
-            values,
-        )
-        conn.commit()
-        item_id = int(cur.lastrowid)
-    audit("climate_patrol", item_id, "create", "温湿巡检写入", actor)
-    item = get_item(item_id)
-    if not item:
-        raise ValueError("写入后读取失败")
+    data["actor"] = actor or data.get("actor") or "system"
+
+    # teapile-11 开巡闸口（甲轨）：待验收鲜叶一律拒回刷，拒因以异常中文回传，
+    # 由路由转 403 亮在温湿详情；同入仓号/同批由 pile_gate 同锁占用，只许一条。
+    # 占用登记与 climate_patrol 落册在 pile_gate 同一事务内完成。
+    item = pile_gate.create_climate_patrol(data, actor)
+    audit("climate_patrol", int(item["id"]), "create", "温湿巡检开巡写入（验收闸口通过）", actor)
     return item
 
 

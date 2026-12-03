@@ -46,3 +46,24 @@ button.secondary { background: #a8895c; }
   .tea-main { padding: 14px 10px 36px; }
   .grid-form { grid-template-columns: 1fr 1fr; }
 }
+/* teapile-11 鲜叶验收灯 · 开巡闸口拒因详情 */
+.lamp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin: 10px 0; }
+.lamp-card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #fff; display: flex; flex-direction: column; gap: 4px; }
+.lamp-card.lamp-green { border-color: #9cc3a8; background: #f4f9f5; }
+.lamp-card.lamp-red { border-color: #d9a8a8; background: #fff6f4; }
+.lamp-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.lamp-dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; flex: none; }
+.lamp-dot.dot-green { background: #3d6b4f; box-shadow: 0 0 0 3px rgba(61,107,79,.18); }
+.lamp-dot.dot-red { background: var(--danger); box-shadow: 0 0 0 3px rgba(163,59,43,.18); }
+.lamp-meta { font-size: .82rem; }
+.lamp-reason { margin: 4px 0 6px; font-size: .84rem; line-height: 1.45; }
+.text-ok { color: var(--tea); }
+.text-err { color: var(--danger); font-weight: 600; }
+.lamp-open { align-self: flex-start; padding: 6px 14px; border-radius: 8px; font-size: .88rem; border: 1px solid transparent; }
+.lamp-open.btn-go { background: var(--tea); color: #fff; }
+.lamp-open.btn-blocked { background: #f3d7cf; color: var(--danger); border-color: #d9a8a8; }
+.lamp-open:disabled { opacity: .6; cursor: wait; }
+.gate-reason { margin: 10px 0 4px; padding: 10px 12px; border-radius: 8px; font-size: .92rem; line-height: 1.5; white-space: pre-wrap; }
+.gate-reason.err { background: #f8e4e0; color: var(--danger); border: 1px solid #d9a8a8; }
+.gate-reason.ok { background: #e8f2ea; color: var(--tea); border: 1px solid #9cc3a8; }
+.gate-reason.hidden { display: none; }

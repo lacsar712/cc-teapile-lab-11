@@ -40,6 +40,7 @@ window.TP = {
     }
     const banner = document.getElementById("session-banner");
     if (banner) banner.textContent = me.user.username + " · " + me.user.role + (title ? " · " + title : "");
+    document.body.dataset.role = me.user.role || "";
     if (me.user.role !== "dispatcher") {
       document.querySelectorAll("[data-write-only]").forEach((el) => {
         el.style.opacity = .5;
@@ -113,6 +114,52 @@ window.TP = {
     bar.classList.remove("hidden");
     bar.classList.toggle("err", !!err);
     bar.textContent = String(msg && msg.message ? msg.message : msg);
+  },
+  escHtml(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[c]));
+  },
+  // teapile-11 鲜叶验收灯·巡检对账板：温湿页与鲜叶页共用同一读模型（leaf_svc）。
+  // items 来自 GET /api/leaves/acceptance；opts.showOpen 渲染「开巡」按钮，
+  // opts.onOpen(btn, item) 处理点击（待验收按钮仍可点，由闸口拒回并亮拒因）。
+  renderAcceptanceLamps(el, items, opts) {
+    if (!el) return;
+    opts = opts || {};
+    if (!items || !items.length) { el.innerHTML = '<p class="muted">暂无鲜叶入仓记录</p>'; return; }
+    const self = this;
+    el.innerHTML = items.map((i) => {
+      const green = i.lamp === "green";
+      const chip = i.accepted
+        ? '<span class="chip ok">已验收</span>'
+        : '<span class="chip warn">待验收</span>';
+      const pile = i.pile_no
+        ? self.escHtml(i.pile_no) + "（" + self.escHtml(i.pile_status || "状态未知") + "）"
+        : "无渥堆批";
+      const climate = i.patrol_no
+        ? self.escHtml(i.patrol_no) + " · " + self.escHtml(i.climate_status || "")
+        : "无巡检记录";
+      const btn = opts.showOpen
+        ? '<button type="button" class="lamp-open ' + (green ? "btn-go" : "btn-blocked") +
+          '" data-open="1" data-intake="' + self.escHtml(i.intake_no) + '" data-pile="' +
+          self.escHtml(i.pile_no || "") + '" data-accepted="' + (i.accepted ? "1" : "0") + '">' +
+          (green ? "开巡" : "开巡（待验收·将拒）") + "</button>"
+        : "";
+      return '<div class="lamp-card ' + (green ? "lamp-green" : "lamp-red") + '">' +
+        '<div class="lamp-head"><span class="lamp-dot ' + (green ? "dot-green" : "dot-red") + '"></span>' +
+        "<strong>" + self.escHtml(i.intake_no) + "</strong> " + chip + "</div>" +
+        '<div class="muted lamp-meta">茶园：' + self.escHtml(i.garden || "") +
+        " · 湿重：" + self.escHtml(i.wet_kg == null ? "" : i.wet_kg) + "kg</div>" +
+        '<div class="muted lamp-meta">渥堆批：' + pile + "</div>" +
+        '<div class="muted lamp-meta">温湿册：' + climate + "</div>" +
+        '<p class="lamp-reason ' + (green ? "text-ok" : "text-err") + '">' +
+        self.escHtml(i.block_reason || "") + "</p>" + btn + "</div>";
+    }).join("");
+    if (opts.onOpen) {
+      el.querySelectorAll("button[data-open]").forEach((btn) => {
+        btn.onclick = () => opts.onOpen(btn, items.find((x) => x.intake_no === btn.dataset.intake));
+      });
+    }
   }
 };
 TP.wireChrome();
